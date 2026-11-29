@@ -1,0 +1,92 @@
+name: AIVEDIO Registry Runtime Diagnostics
+
+on:
+  push:
+    branches:
+      - diagnostic/registry-runtime-matrix
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aivedio-registry-diagnostics-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  registry-diagnostics:
+    name: Node ${{ matrix.node-version }} registry diagnostics
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version:
+          - 22.16.0
+          - 22.x
+
+    steps:
+      - name: Checkout diagnostic branch
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Record toolchain versions and safe registry configuration
+        run: |
+          set -eu
+          node --version
+          npm --version
+          if command -v corepack >/dev/null 2>&1; then corepack --version; else echo "corepack unavailable"; fi
+          node -p "JSON.stringify({node: process.versions.node, undici: process.versions.undici ?? null, openssl: process.versions.openssl}, null, 2)"
+          printf 'npm registry: '
+          npm config get registry
+          printf 'pnpm registry default: https://registry.npmjs.org/ (no auth/config values emitted)\n'
+
+      - name: Test Node native fetch against npm registry
+        continue-on-error: true
+        run: |
+          node --input-type=module <<'NODE'
+          try {
+            const response = await fetch('https://registry.npmjs.org/pnpm', {
+              headers: { accept: 'application/vnd.npm.install-v1+json' }
+            });
+            console.log('native fetch HTTP status:', response.status);
+            if (!response.ok) process.exitCode = 1;
+            else {
+              const metadata = await response.json();
+              console.log('native fetch metadata package:', metadata.name);
+              console.log('native fetch latest version present:', Boolean(metadata['dist-tags']?.latest));
+            }
+          } catch (error) {
+            console.error('native fetch failed:', error?.stack ?? String(error));
+            process.exitCode = 1;
+          }
+          NODE
+
+      - name: Test npm registry client
+        continue-on-error: true
+        run: npm view react version
+
+      - name: Test pnpm through Corepack
+        continue-on-error: true
+        run: |
+          set -eu
+          corepack enable
+          corepack prepare pnpm@10.26.1 --activate
+          pnpm --version
+          pnpm view react version
+
+      - name: Test pnpm invoked directly through npm exec
+        continue-on-error: true
+        run: |
+          npm exec --yes --package=pnpm@10.26.1 -- pnpm --version
+          npm exec --yes --package=pnpm@10.26.1 -- pnpm view react version
+
+      - name: Diagnostic interpretation
+        if: always()
+        run: |
+          echo "Review the four diagnostic steps above independently."
+          echo "No project dependencies were installed and no application build or deployment was run."
+          echo "This workflow does not print environment variables or read deployment secrets."
